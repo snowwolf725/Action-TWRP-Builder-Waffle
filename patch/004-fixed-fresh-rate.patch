@@ -1,37 +1,37 @@
 diff --git a/minuitwrp/graphics_drm.cpp b/minuitwrp/graphics_drm.cpp
-index 99ebd28..128dbb3 100644
+index 99ebd28..c8c07d8 100644
 --- a/minuitwrp/graphics_drm.cpp
 +++ b/minuitwrp/graphics_drm.cpp
-@@ -629,11 +629,37 @@ static drmModeConnector *find_main_monitor(int fd, drmModeRes *resources,
+@@ -629,10 +629,40 @@ static drmModeConnector *find_main_monitor(int fd, drmModeRes *resources,
      if (!main_monitor_connector)
          return nullptr;
  
 -    *mode_index = 0;
--    for (int modes = 0; modes < main_monitor_connector->count_modes; modes++) {
--        if (main_monitor_connector->modes[modes].type &
--                DRM_MODE_TYPE_PREFERRED) {
--            *mode_index = modes;
-+    // Keep the driver preferred mode as a fallback.
-+    int preferred_mode = 0;
-+    for (int i = 0; i < main_monitor_connector->count_modes; i++) {
-+        if (main_monitor_connector->modes[i].type & DRM_MODE_TYPE_PREFERRED) {
-+            preferred_mode = i;
++    /* Keep the driver's preferred mode as the fallback. */
++    uint32_t preferred_mode = 0;
+     for (int modes = 0; modes < main_monitor_connector->count_modes; modes++) {
+         if (main_monitor_connector->modes[modes].type &
+                 DRM_MODE_TYPE_PREFERRED) {
++            preferred_mode = modes;
 +            break;
 +        }
 +    }
 +    *mode_index = preferred_mode;
 +
-+    // Prefer 120Hz when the panel exposes it at the same resolution.
++    /* Prefer a high refresh mode when the panel offers one, but only if it
++     * keeps the exact same resolution as the preferred mode. This lets the
++     * UI run at 120Hz on panels that also expose 60/90Hz timings. */
 +    const drmModeModeInfo &preferred =
 +            main_monitor_connector->modes[preferred_mode];
 +
-+    for (int i = 0; i < main_monitor_connector->count_modes; i++) {
-+        const drmModeModeInfo &mode = main_monitor_connector->modes[i];
++    for (int modes = 0; modes < main_monitor_connector->count_modes; modes++) {
++        const drmModeModeInfo &mode = main_monitor_connector->modes[modes];
 +
 +        if (mode.hdisplay != preferred.hdisplay ||
-+            mode.vdisplay != preferred.vdisplay)
++                mode.vdisplay != preferred.vdisplay)
 +            continue;
 +
++        /* Some drivers leave vrefresh at zero, so derive it from the timing. */
 +        int refresh = mode.vrefresh;
 +        if (refresh == 0 && mode.clock && mode.htotal && mode.vtotal) {
 +            refresh = static_cast<int>(
@@ -41,7 +41,6 @@ index 99ebd28..128dbb3 100644
 +        }
 +
 +        if (refresh == 120) {
-+            *mode_index = i;
+             *mode_index = modes;
              break;
          }
-     }
