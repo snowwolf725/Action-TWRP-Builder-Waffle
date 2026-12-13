@@ -182,7 +182,7 @@ jobs:
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/002-add-metatdata-to-backup-list.patch
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/003-fix-decrypt.patch
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/004-fixed-fresh-rate.patch
-        git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/004-fixed-fresh-rate.patch
+        git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/005-fix-mtp.patch
         cd ../../system/vold
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/005-fix-mtp.patch
         cd ../../
