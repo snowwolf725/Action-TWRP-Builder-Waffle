@@ -1,0 +1,87 @@
+diff --git a/etc/init.rc b/etc/init.rc
+index e442e30..beaebda 100644
+--- a/etc/init.rc
++++ b/etc/init.rc
+@@ -117,7 +117,7 @@ on property:ro.debuggable=1
+ 
+ # Always start adbd on userdebug and eng builds
+ on fs && property:ro.debuggable=1
+-    setprop sys.usb.config adb
++    setprop sys.usb.config mtp,adb
+ 
+ service fastbootd /system/bin/fastbootd
+     disabled
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+old mode 100755
+new mode 100644
+index d871829..177bf76
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -2916,15 +2916,9 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 	char old_value[PROPERTY_VALUE_MAX];
+ 	property_get("sys.usb.config", old_value, "");
+ 	if (strcmp(old_value, "mtp,adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
++		// configfs gadget (VID/PID/functions) is configured by init.recovery.usb.rc.
++		// The legacy /sys/class/android_usb/android0 paths do not exist here.
+ 		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.mtpadb", product, "4EE2");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+ 		property_set("sys.usb.config", "mtp,adb");
+ 	}
+ 	/* To enable MTP debug, use the twrp command line feature:
+@@ -2967,21 +2961,8 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+ }
+ 
+ bool TWPartitionManager::Disable_MTP(void) {
+-	char old_value[PROPERTY_VALUE_MAX];
++	// Keep the configfs gadget in mtp,adb mode; only stop the MTP server below.
+ 	property_set("sys.usb.ffs.mtp.ready", "0");
+-	property_get("sys.usb.config", old_value, "");
+-	if (strcmp(old_value, "adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
+-		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.adb", product, "D001");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+-		usleep(2000);
+-	}
+ #ifdef TW_HAS_MTP
+ 	if (mtppid) {
+ 		LOGINFO("Disabling MTP\n");
+@@ -2994,7 +2975,8 @@ bool TWPartitionManager::Disable_MTP(void) {
+ 		mtp_write_fd = -1;
+ 	}
+ #endif
+-	property_set("sys.usb.config", "adb");
++	// Do not fall back to adb-only; keep MTP + ADB available together.
++	property_set("sys.usb.config", "mtp,adb");
+ #ifdef TW_HAS_MTP
+ 	DataManager::SetValue("tw_mtp_enabled", 0);
+ 	return true;
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+old mode 100755
+new mode 100644
+index 8b59617..aef6463
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -344,7 +344,9 @@ ifneq ($(TW_EXCLUDE_ENCRYPTED_BACKUPS),)
+ endif
+ ifeq ($(TARGET_USERIMAGES_USE_F2FS), true)
+ 	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/make_f2fs
+-	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/fsck.f2fs
++	# Removed fsck.f2fs from recovery ramdisk: fs_mgr's automatic /data check
++	# took ~77s on boot when the binary was present. Without it, fs_mgr skips
++	# the check (same behaviour as TWRP). Manual repair via fsck.f2fs is lost.
+ 	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/sload_f2fs
+ 	RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/liblz4.so
+ endif
