@@ -1,0 +1,21 @@
+diff --git a/partition.cpp b/partition.cpp
+index 3477e34..b3c5f5e 100755
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -3127,8 +3127,14 @@ bool TWPartition::Update_Size(bool Display_Error) {
+ 
+ 	if (Has_Data_Media) {
+ 		if (Mount(Display_Error)) {
+-			Used = backup_exclusions.Get_Folder_Size(Mount_Point);
+-			Backup_Size = Used;
++			/* Walking /data can take a minute on large userdata, and it runs
++			 * on the boot path before the GUI shows up. The statfs values
++			 * already filled in above are accurate enough for the display,
++			 * so the exact folder scan is opt-in via this property. */
++			if (android::base::GetBoolProperty("twrp.disp_data_media_size", false)) {
++				Used = backup_exclusions.Get_Folder_Size(Mount_Point);
++				Backup_Size = Used;
++			}
+ 			int bak = (int)(Used / 1048576LLU);
+ 			int fre = (int)(Free / 1048576LLU);
+ 			LOGINFO("Data backup size is %iMB, free: %iMB.\n", bak, fre);
