@@ -184,7 +184,7 @@ jobs:
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/004-fixed-fresh-rate.patch
         git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/005-fix-mtp.patch
         cd ../../system/vold
-        git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/005-fix-mtp.patch
+        git apply --whitespace=nowarn ${GITHUB_WORKSPACE}/patch/003-fix-decrypt2.patch
         cd ../../
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
