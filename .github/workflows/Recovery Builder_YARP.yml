@@ -26,7 +26,7 @@ on:
       COMMON_TREE_URL:
         description: 'COMMON_TREE_URL (if no common tree, leave blank)'
         required: false
-        default: 'https://github.com/snowwolf725/device_oneplus_sm86xx-common-TWRP'
+        default: ''
       COMMON_TREE_BRANCH:
 description: 'COMMON_TREE_BRANCH (leave blank to use DEVICE_TREE_BRANCH)'
         required: false
