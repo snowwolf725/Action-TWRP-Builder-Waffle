@@ -1,0 +1,264 @@
+name: Recovery Build(OFox)
+
+on:
+  workflow_dispatch:
+    inputs:
+      SYNC_URL:
+        description: 'SYNC_URL'
+        required: true
+        default: 'https://gitlab.com/OrangeFox/sync.git'
+      MANIFEST_BRANCH:
+        description: 'MANIFEST_BRANCH'
+        required: true
+        default: '12.1'
+      DEVICE_TREE_URL:
+        description: 'DEVICE_TREE_URL'
+        required: true
+        default: 'https://github.com/snowwolf725/device_oneplus_waffle_ofox'
+      DEVICE_TREE_BRANCH:
+        description: 'DEVICE_TREE_BRANCH'
+        required: true
+        default: 'fox_12.1'
+      DEVICE_PATH:
+        description: 'DEVICE_PATH'
+        required: true
+        default: 'device/oneplus/waffle'
+      COMMON_TREE_URL:
+        description: 'COMMON_TREE_URL (if no common tree, leave blank)'
+        required: false
+        default: 'https://github.com/snowwolf725/device_oneplus_sm86xx-common_ofox'
+      COMMON_TREE_BRANCH:
+        description: 'COMMON_TREE_BRANCH (leave blank to use DEVICE_TREE_BRANCH)'
+        required: false
+        default: ''
+      COMMON_PATH:
+        description: 'COMMON_PATH (if no common tree, leave blank)'
+        required: false
+        default: 'device/oneplus/sm8650-common'
+      DEVICE_NAME:
+        description: 'DEVICE_NAME'
+        required: true
+        default: 'waffle'
+      MAKEFILE_NAME:
+        description: 'MAKEFILE_NAME'
+        required: true
+        default: 'twrp_waffle'
+      BUILD_TARGET:
+        description: 'BUILD_TARGET'
+        required: true
+        default: 'recovery'
+
+jobs:
+  build:
+    if: github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+
+    - name: Display Run Parameters
+      run: |
+        echo "::group::User Environment Variables"
+        echo "Sync URL: ${{ github.event.inputs.SYNC_URL }}"
+        echo "Manifest Branch: ${{ github.event.inputs.MANIFEST_BRANCH }}"
+        echo "Device Tree URL: ${{ github.event.inputs.DEVICE_TREE_URL }}"
+        echo "Device Tree Branch: ${{ github.event.inputs.DEVICE_TREE_BRANCH }}"
+        echo "Device Path: ${{ github.event.inputs.DEVICE_PATH }}"
+        echo "Common Tree URL: ${{ github.event.inputs.COMMON_TREE_URL }}"
+        echo "Common Path: ${{ github.event.inputs.COMMON_PATH }}"
+        echo "Device Name: ${{ github.event.inputs.DEVICE_NAME }}"
+        echo "Makefile Name: ${{ github.event.inputs.MAKEFILE_NAME }}"
+        echo "Build Target: ${{ github.event.inputs.BUILD_TARGET }}.img"
+        echo "::endgroup::"
+
+    - name: Check Out
+      uses: actions/checkout@v5
+
+    # Cleanup The Actions Workspace Using Custom Composite Run Actions
+    - name: Cleanup
+      uses: rokibhasansagar/slimhub_actions@main
+
+    # 先騰磁碟：FOX 樹 + out/ + swapfile 在 145G 盤上仍會吃緊
+    - name: Free disk space
+      run: |
+        echo "== before =="
+        df -h /
+        sudo rm -rf /usr/share/dotnet /usr/share/swift /opt/ghc /opt/hostedtoolcache/CodeQL \
+                    /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/emulator \
+                    /usr/local/share/boost /usr/local/.ghcup 2>/dev/null || true
+        sudo docker image prune -af 2>/dev/null || true
+        sudo apt-get clean
+        echo "== after =="
+        df -h /
+
+    - name: Initialize workspace
+      run: |
+        mkdir -p workspace
+        cd workspace
+        git config --global user.name "Nico170420"
+        git config --global user.email "b170420nc@gmail.com"
+        git config --global color.ui false
+        echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
+        df -h /
+      id: pwd
+
+    - name: Prepare the build environment
+      run: |
+        sudo apt-get update
+        # 必要套件：失敗就真的失敗
+        DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq git python3 tar aria2 tree
+        # 內核額外模組：Azure HWE kernel（如 7.0.0-1020-azure）常常沒有對應套件，缺了只警告
+        DEBIAN_FRONTEND=noninteractive sudo -E apt-get install -yq "linux-modules-extra-$(uname -r)" \
+          || echo "::warning::linux-modules-extra for $(uname -r) is not published on this image, skipping"
+        modprobe -n -v squashfs 2>&1 | head -3 || true
+        git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts
+        cd scripts
+        sudo bash setup/android_build_env.sh
+        sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
+        sudo bash setup/install_android_sdk.sh
+        df -h /
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Install OpenJDK
+      uses: actions/setup-java@v5
+      with:
+        distribution: 'zulu'
+        java-version: '11'
+
+    - name: Setup SSH Keys
+      if: ${{ startsWith(github.event.inputs.SYNC_URL, 'git@github.com') ||
+          startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') ||
+          startsWith(github.event.inputs.COMMON_TREE_URL, 'git@github.com') }}
+      uses: webfactory/ssh-agent@v0.9.0
+      with:
+          ssh-private-key: |
+            ${{ secrets.SSH_PRIVATE_KEY }}
+
+    - name: Sync OrangeFox sources and minimal manifest
+      run: |
+        git clone --depth=1 "${{ github.event.inputs.SYNC_URL }}" sync
+        cd sync
+        ./orangefox_sync.sh --branch "${{ github.event.inputs.MANIFEST_BRANCH }}" \
+          --path "${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}"
+        df -h /
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Clone device tree
+      run: |
+        git clone --depth=1 "${{ github.event.inputs.DEVICE_TREE_URL }}" \
+          -b "${{ github.event.inputs.DEVICE_TREE_BRANCH }}" \
+          "./${{ github.event.inputs.DEVICE_PATH }}"
+        ls -la "./${{ github.event.inputs.DEVICE_PATH }}"
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
+
+    # 修正：common 樹原本誤用 DEVICE_TREE_BRANCH；留空改回退到設備樹分支，clone 失敗再試預設分支
+    - name: Clone common tree
+      if: ${{ github.event.inputs.COMMON_TREE_URL != '' && github.event.inputs.COMMON_PATH != '' }}
+      env:
+        COMMON_URL: ${{ github.event.inputs.COMMON_TREE_URL }}
+        COMMON_PATH: ${{ github.event.inputs.COMMON_PATH }}
+        COMMON_BRANCH: ${{ github.event.inputs.COMMON_TREE_BRANCH }}
+        DEVICE_BRANCH: ${{ github.event.inputs.DEVICE_TREE_BRANCH }}
+      run: |
+        branch="${COMMON_BRANCH:-$DEVICE_BRANCH}"
+        echo "common tree branch: $branch"
+        if ! git clone --depth=1 "$COMMON_URL" -b "$branch" "./$COMMON_PATH"; then
+          echo "::warning::clone common tree on branch '$branch' failed, retry default branch"
+          git clone --depth=1 "$COMMON_URL" "./$COMMON_PATH"
+        fi
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
+
+    # 12G swapfile 會直接吃掉 12G 磁碟，8G 足夠壓住編譯峰值
+    - name: Set Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 8
+
+    # 去掉 continue-on-error：失敗就讓它失敗，避免下一步 ls 不存在的目錄造成誤導
+    - name: Building recovery
+      env:
+        DEVICE_NAME: ${{ github.event.inputs.DEVICE_NAME }}
+        MAKEFILE_NAME: ${{ github.event.inputs.MAKEFILE_NAME }}
+        BUILD_TARGET: ${{ github.event.inputs.BUILD_TARGET }}
+      run: |
+        set -x
+        set -o pipefail
+        LOG="$GITHUB_WORKSPACE/build.log"
+        set +e
+        source build/envsetup.sh
+        set -e
+        export ALLOW_MISSING_DEPENDENCIES=true
+        export LC_ALL=C
+        tree device -L 3 || true
+        lunch "${MAKEFILE_NAME}-eng"
+        make clean
+        echo "=== resources before build ==="
+        df -h /
+        free -h
+        swapon --show || true
+        if ! mka adbd "${BUILD_TARGET}image" -j4 2>&1 | tee "$LOG"; then
+          rc=${PIPESTATUS[0]}
+          echo "::error::mka adbd ${BUILD_TARGET}image failed (exit $rc)"
+          echo "===== key error lines ====="
+          grep -nE "FAILED: |ninja: build stopped|error: |make(\[[0-9]+\])?: \*\*\*|No rule to make target|undefined reference|No such file or directory|No space left" "$LOG" | tail -80 || true
+          echo "===== last 60 lines ====="
+          tail -60 "$LOG" || true
+          echo "=== resources at failure ==="
+          df -h /
+          free -h
+          exit 1
+        fi
+        echo "=== resources after build ==="
+        df -h /
+        free -h
+        ls -lh "out/target/product/${DEVICE_NAME}/"
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
+
+    # 不論成敗都印資源狀況，用來分辨「磁碟滿 / OOM / 真正的編譯錯誤」
+    - name: Diagnostics
+      if: always()
+      run: |
+        echo "== disk =="
+        df -h || true
+        echo "== memory =="
+        free -h || true
+        swapon --show || true
+        echo "== oom / killed =="
+        sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -30 || true
+        echo "== out size =="
+        du -sh "fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out" 2>/dev/null || true
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Upload build log on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ofox-build-log-${{ github.run_number }}
+        path: build.log
+        if-no-files-found: ignore
+        retention-days: 7
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ofox-${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
+        path: |
+          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
+          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        if-no-files-found: ignore
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
+          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        name: ${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
+        tag_name: ${{ github.run_id }}
+        body: |
+          Manifest: ${{ github.event.inputs.MANIFEST_BRANCH }}
+          Device: ${{ github.event.inputs.DEVICE_NAME }}
+          Target: ${{ github.event.inputs.BUILD_TARGET }}
+          Run: #${{ github.run_number }} (attempt ${{ github.run_attempt }})
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
