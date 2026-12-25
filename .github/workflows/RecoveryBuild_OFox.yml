@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       MANIFEST_URL:
-        description: 'MANIFEST_URL（完整 OrangeFox Manifest，帶 WLAN；不要用 sync.git 的 no-WLAN 腳本）'
+        description: 'MANIFEST_URL'
         required: true
         default: 'https://gitlab.com/OrangeFox/Manifest'
       MANIFEST_BRANCH:
@@ -106,6 +106,8 @@ jobs:
         echo "fox-branch=$MANIFEST_BRANCH" >> "$GITHUB_OUTPUT"
         echo "fox-dir=$WORKSPACE_FOLDER/$MANIFEST_BRANCH" >> "$GITHUB_OUTPUT"
         echo "source dir: $WORKSPACE_FOLDER/$MANIFEST_BRANCH"
+        mkdir -p "$WORKSPACE_FOLDER/$MANIFEST_BRANCH"
+        ls -ld "$WORKSPACE_FOLDER/$MANIFEST_BRANCH"
       id: paths
 
     - name: Install repo
