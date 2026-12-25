@@ -1,0 +1,344 @@
+name: Recovery Build(OFox)
+
+on:
+  workflow_dispatch:
+    inputs:
+      MANIFEST_URL:
+        description: 'MANIFEST_URL（完整 OrangeFox Manifest，帶 WLAN；不要用 sync.git 的 no-WLAN 腳本）'
+        required: true
+        default: 'https://gitlab.com/OrangeFox/Manifest'
+      MANIFEST_BRANCH:
+        description: 'MANIFEST_BRANCH（fox_16.0 / fox_16.0_experimental）'
+        required: true
+        default: 'fox_16.0'
+      DEVICE_TREE_URL:
+        description: 'DEVICE_TREE_URL'
+        required: true
+        default: 'https://github.com/snowwolf725/device_oneplus_waffle-TWRP'
+      DEVICE_TREE_BRANCH:
+        description: 'DEVICE_TREE_BRANCH'
+        required: true
+        default: 'fox_16.0'
+      DEVICE_PATH:
+        description: 'DEVICE_PATH'
+        required: true
+        default: 'device/oneplus/waffle'
+      DEVICE_NAME:
+        description: 'DEVICE_NAME'
+        required: true
+        default: 'waffle'
+      MAKEFILE_NAME:
+        description: 'MAKEFILE_NAME'
+        required: true
+        default: 'twrp_waffle'
+      BUILD_TARGET:
+        description: 'BUILD_TARGET'
+        required: true
+        default: 'recovery'
+      TARGET_RELEASE:
+        description: 'lunch 的 release 段（留空 = 自動讀 vendor/twrp/vars/aosp_target_release）'
+        required: false
+        default: ''
+      SYNC_JOBS:
+        description: 'repo sync 並行數（0 或留空 = nproc）'
+        required: false
+        default: '0'
+      BUILD_JOBS:
+        description: 'make 並行數'
+        required: false
+        default: '4'
+
+jobs:
+  build:
+    if: github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+
+    - name: Display Run Parameters
+      run: |
+        echo "::group::User Environment Variables"
+        echo "Manifest URL: ${{ github.event.inputs.MANIFEST_URL }}"
+        echo "Manifest Branch: ${{ github.event.inputs.MANIFEST_BRANCH }}"
+        echo "Device Tree URL: ${{ github.event.inputs.DEVICE_TREE_URL }}"
+        echo "Device Tree Branch: ${{ github.event.inputs.DEVICE_TREE_BRANCH }}"
+        echo "Device Path: ${{ github.event.inputs.DEVICE_PATH }}"
+        echo "Device Name: ${{ github.event.inputs.DEVICE_NAME }}"
+        echo "Makefile Name: ${{ github.event.inputs.MAKEFILE_NAME }}"
+        echo "Build Target: ${{ github.event.inputs.BUILD_TARGET }}.img"
+        echo "::endgroup::"
+
+    - name: Check Out
+      uses: actions/checkout@v5
+
+    # Cleanup The Actions Workspace Using Custom Composite Run Actions
+    - name: Cleanup
+      uses: rokibhasansagar/slimhub_actions@main
+
+    # 完整 AOSP + FOX 樹 + out/ 在 145G 盤上很吃緊，先騰空間
+    - name: Free disk space
+      run: |
+        echo "== before =="
+        df -h /
+        sudo rm -rf /usr/share/dotnet /usr/share/swift /opt/ghc /opt/hostedtoolcache/CodeQL \
+                    /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/emulator \
+                    /usr/local/share/boost /usr/local/.ghcup 2>/dev/null || true
+        sudo docker image prune -af 2>/dev/null || true
+        sudo apt-get clean
+        echo "== after =="
+        df -h /
+
+    - name: Initialize workspace
+      run: |
+        mkdir -p workspace
+        cd workspace
+        git config --global user.name "Nico170420"
+        git config --global user.email "b170420nc@gmail.com"
+        git config --global color.ui false
+        git config --global http.postBuffer 524288000
+        echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
+        df -h /
+      id: pwd
+
+    # 統一路徑：MANIFEST_BRANCH 本身就是目錄名（fox_16.0），不再額外拼 fox_ 前綴
+    - name: Resolve paths
+      env:
+        MANIFEST_BRANCH: ${{ github.event.inputs.MANIFEST_BRANCH }}
+        WORKSPACE_FOLDER: ${{ steps.pwd.outputs.workspace-folder }}
+      run: |
+        echo "fox-branch=$MANIFEST_BRANCH" >> "$GITHUB_OUTPUT"
+        echo "fox-dir=$WORKSPACE_FOLDER/$MANIFEST_BRANCH" >> "$GITHUB_OUTPUT"
+        echo "source dir: $WORKSPACE_FOLDER/$MANIFEST_BRANCH"
+        # 目錄必須先存在，否則後續 step 的 working-directory 會直接啟動失敗
+        mkdir -p "$WORKSPACE_FOLDER/$MANIFEST_BRANCH"
+        ls -ld "$WORKSPACE_FOLDER/$MANIFEST_BRANCH"
+      id: paths
+
+    - name: Install repo
+      run: |
+        mkdir -p ~/bin
+        curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+        chmod a+x ~/bin/repo
+        sudo ln -sf ~/bin/repo /usr/bin/repo
+        repo --version | head -3
+
+    # 直接 repo init 完整 OrangeFox/Manifest（fox_16.0 這條線含 WLAN project），
+    # 不呼叫 OrangeFox/sync.git 的 orangefox_sync.sh（它 16.0 是 no-WLAN 精簡 manifest）
+    - name: Sync OrangeFox manifest
+      env:
+        MANIFEST_URL: ${{ github.event.inputs.MANIFEST_URL }}
+        MANIFEST_BRANCH: ${{ github.event.inputs.MANIFEST_BRANCH }}
+        SYNC_JOBS: ${{ github.event.inputs.SYNC_JOBS }}
+      run: |
+        set -x
+        jobs="$SYNC_JOBS"
+        if [ -z "$jobs" ] || [ "$jobs" = "0" ]; then jobs=$(nproc --all); fi
+        repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH"
+        repo sync -j"$jobs" --force-sync -c --no-tags --no-clone-bundle --optimized-fetch
+        df -h /
+      working-directory: ${{ steps.paths.outputs.fox-dir }}
+
+    - name: Clone device tree
+      run: |
+        git clone --depth=1 "${{ github.event.inputs.DEVICE_TREE_URL }}" \
+          -b "${{ github.event.inputs.DEVICE_TREE_BRANCH }}" \
+          "./${{ github.event.inputs.DEVICE_PATH }}"
+        ls -la "./${{ github.event.inputs.DEVICE_PATH }}"
+      working-directory: ${{ steps.paths.outputs.fox-dir }}
+
+    # 讀設備樹的 *.dependencies（JSON），產生 local manifest，
+    # 並把自訂 remote（如 snowwolf725）一併宣告，避免 "remote xxx not defined"
+    - name: Sync device dependencies
+      env:
+        DEVICE_PATH: ${{ github.event.inputs.DEVICE_PATH }}
+      run: |
+        python3 - <<'PY'
+        import glob, json, os, sys
+
+        dev = os.environ["DEVICE_PATH"]
+        projects = []
+        for path in sorted(glob.glob(os.path.join(dev, "*.dependencies"))):
+            try:
+                data = json.load(open(path))
+            except Exception as exc:
+                print("skip %s: %s" % (path, exc))
+                continue
+            if isinstance(data, dict):
+                data = [data]
+            for item in data:
+                if item.get("repository") and item.get("target_path"):
+                    projects.append(item)
+                    print("dep: %s -> %s (%s)" % (item["repository"],
+                                                  item["target_path"],
+                                                  item.get("branch") or item.get("revision")))
+
+        if not projects:
+            print("no dependencies found, nothing to do")
+            sys.exit(0)
+
+        fetch_map = {
+            "snowwolf725": "https://github.com/snowwolf725",
+            "github": "https://github.com",
+            "TeamWin": "https://github.com/TeamWin",
+            "LineageOS": "https://github.com/LineageOS",
+            "OrangeFox": "https://gitlab.com/OrangeFox",
+            "twrp-16.0": "https://github.com/TWRP-Test",
+            "twrp-14.0": "https://github.com/TWRP-Test",
+        }
+
+        remotes = {}
+        for item in projects:
+            name = item.get("remote")
+            if name in fetch_map:
+                remotes[name] = fetch_map[name]
+
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<manifest>"]
+        for name, fetch in sorted(remotes.items()):
+            lines.append('  <remote name="%s" fetch="%s" />' % (name, fetch))
+        for item in projects:
+            attrs = 'path="%s" name="%s"' % (item["target_path"], item["repository"])
+            name = item.get("remote")
+            if name in fetch_map:
+                attrs += ' remote="%s"' % name
+            rev = item.get("branch") or item.get("revision")
+            if rev:
+                attrs += ' revision="%s"' % rev
+            lines.append("  <project %s />" % attrs)
+        lines.append("</manifest>")
+
+        os.makedirs(".repo/local_manifests", exist_ok=True)
+        out = ".repo/local_manifests/device-deps.xml"
+        open(out, "w").write("\n".join(lines) + "\n")
+        print("--- %s ---" % out)
+        print("\n".join(lines))
+        PY
+        if [ -f .repo/local_manifests/device-deps.xml ]; then
+          jobs=$(nproc --all)
+          repo sync -j"$jobs" --force-sync -c --no-tags --no-clone-bundle || \
+            echo "::warning::dependency sync failed, build 仍會用 ALLOW_MISSING_DEPENDENCIES 繼續"
+        fi
+        df -h /
+      working-directory: ${{ steps.paths.outputs.fox-dir }}
+      continue-on-error: true
+
+    - name: Install OpenJDK
+      uses: actions/setup-java@v5
+      with:
+        distribution: 'zulu'
+        java-version: '11'
+
+    - name: Setup SSH Keys
+      if: ${{ startsWith(github.event.inputs.MANIFEST_URL, 'git@github.com') ||
+          startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') }}
+      uses: webfactory/ssh-agent@v0.9.0
+      with:
+          ssh-private-key: |
+            ${{ secrets.SSH_PRIVATE_KEY }}
+
+    - name: Set Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 8
+
+    - name: Building recovery
+      env:
+        DEVICE_NAME: ${{ github.event.inputs.DEVICE_NAME }}
+        MAKEFILE_NAME: ${{ github.event.inputs.MAKEFILE_NAME }}
+        BUILD_TARGET: ${{ github.event.inputs.BUILD_TARGET }}
+        BUILD_JOBS: ${{ github.event.inputs.BUILD_JOBS }}
+        TARGET_RELEASE: ${{ github.event.inputs.TARGET_RELEASE }}
+      run: |
+        set -x
+        set -o pipefail
+        LOG="$GITHUB_WORKSPACE/build.log"
+        jobs="$BUILD_JOBS"
+        if [ -z "$jobs" ]; then jobs=4; fi
+        set +e
+        source build/envsetup.sh
+        set -e
+        export ALLOW_MISSING_DEPENDENCIES=true
+        export LC_ALL=C
+        tree device -L 3 || true
+
+        # Android 16 的 lunch 改成 <product> <release> <variant> 三段式：
+        # "twrp_waffle-eng" 會被 IFS=- 切成 product=twrp_waffle / release=eng / variant=空 → Invalid lunch combo。
+        # release 優先用輸入值，其次讀 OrangeFox 自己的 vendor/twrp/vars/aosp_target_release（fox_16.0 = bp2a）。
+        REL="$TARGET_RELEASE"
+        if [ -z "$REL" ] && [ -f vendor/twrp/vars/aosp_target_release ]; then
+          REL=$(set +e; . vendor/twrp/vars/aosp_target_release >/dev/null 2>&1; echo "$aosp_target_release")
+        fi
+        if [ -z "$REL" ]; then REL=bp2a; fi
+        echo "lunch ${MAKEFILE_NAME} ${REL} eng"
+        lunch "${MAKEFILE_NAME}" "$REL" eng
+        echo "TARGET_PRODUCT=$TARGET_PRODUCT TARGET_RELEASE=$TARGET_RELEASE TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
+        make clean
+        echo "=== resources before build ==="
+        df -h /
+        free -h
+        swapon --show || true
+        if ! mka adbd "${BUILD_TARGET}image" -j"$jobs" 2>&1 | tee "$LOG"; then
+          rc=${PIPESTATUS[0]}
+          echo "::error::mka adbd ${BUILD_TARGET}image failed (exit $rc)"
+          echo "===== key error lines ====="
+          grep -nE "FAILED: |ninja: build stopped|error: |make(\[[0-9]+\])?: \*\*\*|No rule to make target|undefined reference|No such file or directory|No space left" "$LOG" | tail -80 || true
+          echo "===== last 60 lines ====="
+          tail -60 "$LOG" || true
+          echo "=== resources at failure ==="
+          df -h /
+          free -h
+          exit 1
+        fi
+        echo "=== resources after build ==="
+        df -h /
+        free -h
+        ls -lh "out/target/product/${DEVICE_NAME}/"
+      working-directory: ${{ steps.paths.outputs.fox-dir }}
+
+    - name: Diagnostics
+      if: always()
+      run: |
+        echo "== disk =="
+        df -h || true
+        echo "== memory =="
+        free -h || true
+        swapon --show || true
+        echo "== oom / killed =="
+        sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -30 || true
+        echo "== out size =="
+        du -sh "${{ steps.paths.outputs.fox-dir }}/out" 2>/dev/null || true
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Upload build log on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ofox-build-log-${{ github.run_number }}
+        path: build.log
+        if-no-files-found: ignore
+        retention-days: 7
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ofox-${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
+        path: |
+          ${{ steps.paths.outputs.fox-dir }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
+          ${{ steps.paths.outputs.fox-dir }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        if-no-files-found: ignore
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          ${{ steps.paths.outputs.fox-dir }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
+          ${{ steps.paths.outputs.fox-dir }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        name: ${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
+        tag_name: ${{ github.run_id }}
+        body: |
+          Manifest: ${{ github.event.inputs.MANIFEST_URL }} @ ${{ github.event.inputs.MANIFEST_BRANCH }}
+          Device: ${{ github.event.inputs.DEVICE_NAME }}
+          Target: ${{ github.event.inputs.BUILD_TARGET }}
+          Run: #${{ github.run_number }} (attempt ${{ github.run_attempt }})
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
